@@ -6,6 +6,7 @@ from achrom.compare import (
     compare,
     corner_residual,
     correct_global_shift,
+    opencv_baseline,
 )
 from achrom.synthetic import make_texture_frame
 
@@ -45,3 +46,14 @@ def test_independent_generator_is_not_the_fitted_model():
     assert np.array_equal(distorted[:, :, 1], frame[:, :, 1])
     assert not np.array_equal(distorted[:, :, 0], frame[:, :, 0])
     assert corner_residual(distorted) > 0.8
+
+
+def test_opencv_radial_baseline_reduces_independent_field():
+    gray = make_texture_frame((384, 384), seed=4)
+    frame = cv2.merge([gray.copy(), gray.copy(), gray.copy()])
+    corrupted = apply_ca_remap(frame, 0.02, -0.012)
+
+    fixed = opencv_baseline(corrupted)
+
+    assert corner_residual(corrupted) > 0.4
+    assert corner_residual(fixed) < 0.5 * corner_residual(corrupted)

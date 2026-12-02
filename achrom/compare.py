@@ -77,12 +77,86 @@ def correct_global_shift(frame_bgr):
     return out
 
 
+def opencv_undistort(frame_bgr, k1, k2):
+    height, width = frame_bgr.shape[:2]
+    focal = 0.5 * float(np.hypot(width, height))
+    matrix = np.array(
+        [[focal, 0.0, (width - 1) / 2.0], [0.0, focal, (height - 1) / 2.0], [0.0, 0.0, 1.0]]
+    )
+    map_x, map_y = cv2.initUndistortRectifyMap(
+        matrix, np.array([k1, k2, 0.0, 0.0]), None, matrix,
+        (width, height), cv2.CV_32FC1,
+    )
+    out = frame_bgr.copy()
+    for index in (0, 2):
+        out[:, :, index] = cv2.remap(
+            frame_bgr[:, :, index], map_x, map_y, cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+    return out
+
+
+def _channel_residual(frame_bgr, index, patch=PATCH):
+    reference = frame_bgr[:, :, 1]
+    height, width = reference.shape
+    size = int(min(patch, height // 2, width // 2))
+    values = []
+    for y in (0, height - size):
+        for x in (0, width - size):
+            distance, response = _window_shift(
+                reference[y:y + size, x:x + size],
+                frame_bgr[y:y + size, x:x + size, index],
+            )
+            if response >= MIN_RESPONSE:
+                values.append(distance)
+    return float(np.mean(values)) if values else float("nan")
+
+
+def fit_opencv_coefficients(frame_bgr):
+    pairs = []
+    for index in (0, 2):
+        best = (float("inf"), 0.0, 0.0)
+        step = 0.05
+        k1_range = np.linspace(-0.10, 0.10, 9)
+        k2_range = np.linspace(-0.30, 0.30, 9)
+        for k1 in k1_range:
+            for k2 in k2_range:
+                value = _channel_residual(
+                    opencv_undistort(frame_bgr, k1, k2), index
+                )
+                if value == value and value < best[0]:
+                    best = (value, k1, k2)
+        for _ in range(3):
+            k1, k2 = best[1], best[2]
+            for k1_try in (k1 - step, k1, k1 + step):
+                for k2_try in (k2 - step, k2, k2 + step):
+                    value = _channel_residual(
+                        opencv_undistort(frame_bgr, k1_try, k2_try), index
+                    )
+                    if value == value and value < best[0]:
+                        best = (value, k1_try, k2_try)
+            step *= 0.25
+        pairs.append((best[1], best[2]))
+    return pairs
+
+
+def opencv_baseline(frame_bgr):
+    pairs = fit_opencv_coefficients(frame_bgr)
+    out = frame_bgr.copy()
+    for index, (k1, k2) in zip((0, 2), pairs):
+        out[:, :, index] = opencv_undistort(frame_bgr, k1, k2)[:, :, index]
+    return out
+
+
 def compare(frame_bgr, k_blue=0.010, k_red=-0.006, spin=0.0):
     corrupted = apply_ca_remap(frame_bgr, k_blue, k_red, spin)
     ours, _ = correct_auto(corrupted)
     baseline = correct_global_shift(corrupted)
+    undistorted = opencv_baseline(corrupted)
     return {
         "before": corner_residual(corrupted),
         "ours": corner_residual(ours),
         "baseline": corner_residual(baseline),
+        "opencv_undistort": corner_residual(undistorted),
+        "opencv_coefficients": fit_opencv_coefficients(corrupted),
     }
