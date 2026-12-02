@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 from achrom.axial import correct_axial, estimate_sigma
-from achrom.synthetic import make_dot_frame, make_texture_frame
+from achrom.synthetic import make_texture_frame
 
 
 def _sharpness(channel):
@@ -60,71 +60,6 @@ def test_pipeline_axial_stage_is_opt_in():
     assert on["axial"]["changed"] is True
 
 
-def _second_moment(kernel):
-    height, width = kernel.shape
-    ys, xs = np.mgrid[0:height, 0:width]
-    cy, cx = (height - 1) / 2.0, (width - 1) / 2.0
-    return float((((xs - cx) ** 2 + (ys - cy) ** 2) * kernel).sum())
-
-
-def test_measure_axial_kernels_recovers_known_defocus():
-    from achrom.axial import measure_axial_kernels
-    from achrom.synthetic import make_dot_frame
-
-    cal, _ = make_dot_frame(shape=(300, 300), sigma_red=1.0, sigma_blue=0.6)
-
-    kernel_b, kernel_r = measure_axial_kernels(cal)
-
-    assert abs(_second_moment(kernel_r) - 2.0) < 0.5
-    assert abs(_second_moment(kernel_b) - 0.72) < 0.3
-
-
-def test_correct_axial_with_measured_kernel_restores_photo():
-    from achrom.axial import correct_axial, measure_axial_kernels
-    from achrom.synthetic import make_dot_frame
-
-    gray = make_texture_frame(shape=(192, 192), seed=3)
-    cal, _ = make_dot_frame(shape=(300, 300), sigma_red=1.0, sigma_blue=0.6)
-    kernel_b, kernel_r = measure_axial_kernels(cal)
-    red = cv2.GaussianBlur(gray, (0, 0), 1.0)
-    blue = cv2.GaussianBlur(gray, (0, 0), 0.6)
-    frame = cv2.merge([blue, gray.copy(), red])
-    flat = gray.astype(np.float32).ravel()
-
-    fixed, report = correct_axial(frame, kernel_b=kernel_b, kernel_r=kernel_r)
-
-    assert report["method"] == "rl-measured"
-    for index in (0, 2):
-        before = np.corrcoef(frame[:, :, index].astype(np.float32).ravel(), flat)[0, 1]
-        after = np.corrcoef(fixed[:, :, index].astype(np.float32).ravel(), flat)[0, 1]
-        assert after > before
-        assert after > 0.85
-
-
-def test_measure_axial_kernels_requires_dot_frame():
-    import pytest
-    from achrom.axial import measure_axial_kernels
-
-    blank = np.zeros((192, 192), np.uint8)
-    frame = cv2.merge([blank, blank, blank])
-
-    with pytest.raises(ValueError):
-        measure_axial_kernels(frame)
-
-
-def test_measure_kernels_survives_subpixel_lateral_shift():
-    from achrom.axial import effective_sigma, measure_axial_kernels
-
-    cal, _ = make_dot_frame(
-        shape=(300, 300), k_red=0.012, k_blue=0.008,
-        sigma_red=1.0, sigma_blue=0.6,
-    )
-    kernel_b, kernel_r = measure_axial_kernels(cal)
-
-    assert abs(effective_sigma(kernel_r) - 1.0) < 0.12
-    assert abs(effective_sigma(kernel_b) - 0.6) < 0.12
-
-
 def test_estimate_sigma_keeps_native_resolution_on_large_frames():
     from achrom.axial import estimate_sigma
 
@@ -134,3 +69,21 @@ def test_estimate_sigma_keeps_native_resolution_on_large_frames():
 
     assert abs(estimate_sigma(red, texture) - 1.2) < 0.15
     assert abs(estimate_sigma(blue, texture) - 0.6) < 0.15
+
+
+def test_correct_axial_rejects_oversharpening():
+    gray = make_texture_frame(shape=(192, 192), seed=9)
+    blue = cv2.GaussianBlur(gray, (0, 0), 0.8)
+    rng = np.random.default_rng(0)
+    blue = np.clip(
+        blue.astype(np.int16) + rng.integers(-25, 26, blue.shape), 0, 255
+    ).astype(np.uint8)
+    frame = cv2.merge([blue, gray.copy(), gray.copy()])
+
+    fixed, report = correct_axial(frame)
+
+    assert report["sigma"]["b"] >= 0.2
+    assert report["accepted"]["b"] is False
+    assert np.array_equal(fixed[:, :, 0], frame[:, :, 0])
+    before, after = report["ratio"]["b"]
+    assert after > before

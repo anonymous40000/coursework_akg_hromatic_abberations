@@ -17,7 +17,7 @@ from tkinter import filedialog, messagebox
 import cv2
 import numpy as np
 
-from achrom.axial import effective_sigma as measure_sigma, measure_axial_kernels
+from achrom.calibration import calibrate
 from achrom.pipeline import process_frame
 
 RESULTS_DIR = Path("results")
@@ -91,6 +91,33 @@ class App:
             anchor="w",
         )
         axial_toggle.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        calib_row = tk.Frame(root)
+        calib_row.pack(fill=tk.X, padx=8, pady=(0, 4))
+
+        target_button = tk.Button(
+            calib_row,
+            text="Загрузить мишень…",
+            command=self.load_target,
+            width=20,
+        )
+        target_button.pack(side=tk.LEFT, padx=(0, 8))
+        self._buttons.append(target_button)
+
+        self._calibration = None
+        self.calibration_var = tk.BooleanVar(value=False)
+        self._calibration_toggle = tk.Checkbutton(
+            calib_row,
+            text="Калибровка по точечной мишени",
+            variable=self.calibration_var,
+            anchor="w",
+            state=tk.DISABLED,
+        )
+        self._calibration_toggle.pack(side=tk.LEFT)
+        self._calibration_label = tk.Label(
+            calib_row, text="мишень не загружена", anchor="w"
+        )
+        self._calibration_label.pack(side=tk.LEFT, padx=(8, 0), fill=tk.X, expand=True)
 
         self.status = tk.Label(
             root,
@@ -204,8 +231,53 @@ class App:
         self._last_stem = stem
         cleanup_enabled = bool(self.defringe_var.get())
         axial_enabled = bool(self.axial_var.get())
+        calibration = None
+        if self._calibration is not None and self.calibration_var.get():
+            calibration = dict(self._calibration)
         log.info("Загружено %s (%dx%d)", path, frame.shape[1], frame.shape[0])
-        self._run_job(lambda: self._process_job(frame, stem, cleanup_enabled, axial_enabled))
+        self._run_job(
+            lambda: self._process_job(
+                frame, stem, cleanup_enabled, axial_enabled, calibration
+            )
+        )
+
+    @log_errors
+    def load_target(self):
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Выберите кадр точечной мишени",
+            filetypes=[
+                ("Изображения", "*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp"),
+                ("Все файлы", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        frame = self._read_image(path)
+        if frame is None:
+            messagebox.showerror(
+                "Ошибка",
+                "Не удалось прочитать кадр мишени.",
+                parent=self.root,
+            )
+            return
+        try:
+            coeffs_red, coeffs_blue = calibrate(frame)
+        except (TypeError, ValueError) as error:
+            messagebox.showerror(
+                "Ошибка",
+                f"Кадр не подходит для калибровки: {error}",
+                parent=self.root,
+            )
+            return
+        self._calibration = {"r": coeffs_red, "b": coeffs_blue}
+        self._calibration_toggle.config(state=tk.NORMAL)
+        self.calibration_var.set(True)
+        self._calibration_label.config(text=f"мишень: {Path(path).name}")
+        log.info(
+            "Калибровка по мишени %s: R=%s B=%s",
+            path, coeffs_red, coeffs_blue,
+        )
 
     @staticmethod
     def _read_image(path):
@@ -223,7 +295,7 @@ class App:
         value = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("._")
         return value[:100] or "result"
 
-    def _process_job(self, frame, prefix, cleanup_enabled, axial_enabled=False):
+    def _process_job(self, frame, prefix, cleanup_enabled, axial_enabled=False, calibration=None):
         started = time.perf_counter()
         log.info(
             "Начата обработка %dx%d; defringe=%s; axial=%s",
@@ -233,6 +305,7 @@ class App:
             frame,
             enable_defringe=cleanup_enabled,
             enable_axial=axial_enabled,
+            calibration=calibration,
             return_stages=True,
         )
         if axial_enabled and report.get("axial"):
@@ -366,33 +439,28 @@ def _collect_cli_paths(args):
 def _run_cli(args):
     axial = "--axial" in args
     args = [arg for arg in args if arg != "--axial"]
-    axial_kernels = None
-    if "--axial-cal" in args:
-        index = args.index("--axial-cal")
+    calibration = None
+    if "--cal" in args:
+        index = args.index("--cal")
         if index + 1 >= len(args):
-            print("Укажите путь к калибровочному кадру после --axial-cal")
+            print("Укажите путь к кадру мишени после --cal")
             return 2
-        cal_path = args[index + 1]
+        target_path = args[index + 1]
         del args[index:index + 2]
-        cal_frame = App._read_image(cal_path)
-        if cal_frame is None:
-            print(f"Не удалось прочитать калибровочный кадр {cal_path}")
+        target = App._read_image(target_path)
+        if target is None:
+            print(f"Не удалось прочитать кадр мишени {target_path}")
             return 2
         try:
-            kernel_b, kernel_r = measure_axial_kernels(cal_frame)
+            coeffs_red, coeffs_blue = calibrate(target)
         except (TypeError, ValueError) as error:
-            print(f"Кадр {cal_path} не подходит для калибровки: {error}")
+            print(f"Кадр {target_path} не подходит для калибровки: {error}")
             return 2
-        axial_kernels = (kernel_b, kernel_r)
-        axial = True
-        print(
-            "Калибровка продольной аберрации: sigma B="
-            f"{measure_sigma(kernel_b):.2f} R={measure_sigma(kernel_r):.2f} px"
-        )
+        calibration = {"r": coeffs_red, "b": coeffs_blue}
     paths = _collect_cli_paths(args)
     if not paths:
         print(
-            "Использование: python app.py [--axial | --axial-cal <мишень>] "
+            "Использование: python app.py [--axial] [--cal <мишень>] "
             "<фото или каталог> [...] (без аргументов — GUI)"
         )
         return 2
@@ -408,7 +476,7 @@ def _run_cli(args):
         log.info("[%d/%d] Обработка %s (%dx%d)", i, len(paths), path, frame.shape[1], frame.shape[0])
         try:
             final, report, stages = process_frame(
-                frame, enable_axial=axial, axial_kernels=axial_kernels,
+                frame, enable_axial=axial, calibration=calibration,
                 return_stages=True,
             )
             out = shim._write_outputs(stem, stages, report)

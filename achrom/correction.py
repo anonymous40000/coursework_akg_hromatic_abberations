@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from .calibration import radial_model, field_displacement
+from .calibration import radial_model_normalized, field_displacement
 
 
 def correct(frame_bgr, center, coeffs_red, coeffs_blue):
@@ -78,8 +78,9 @@ def _warp_back(channel, center, coeffs):
     ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
     dx, dy = xs - cx, ys - cy
     r = np.hypot(dx, dy)
+    half = 0.5 * float(np.hypot(w, h))
 
-    s = r + radial_model(coeffs, r)
+    s = r + radial_model_normalized(coeffs, r, half)
 
     scale = np.where(r == 0, 1.0, s / np.where(r == 0, 1.0, r))
     map_x = (cx + dx * scale).astype(np.float32)

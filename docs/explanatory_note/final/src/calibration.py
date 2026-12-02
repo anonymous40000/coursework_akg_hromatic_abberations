@@ -94,3 +94,33 @@ def _radial_component(ref, shifted, cx, cy, r):
     safe_r = np.where(r == 0, 1.0, r)
     proj = (disp * radial).sum(axis=1) / safe_r
     return np.where(r == 0, 0.0, proj)  
+
+POLY_TERMS = (1, 3)
+
+
+def fit_radial_normalized(r, d, half_diagonal):
+    rho = np.asarray(r, float) / half_diagonal
+    delta = np.asarray(d, float) / half_diagonal
+    A = np.stack([rho ** term for term in POLY_TERMS], axis=1)
+    return np.linalg.lstsq(A, delta, rcond=None)[0]
+
+
+def radial_model_normalized(coeffs, r, half_diagonal):
+    rho = np.asarray(r, float) / half_diagonal
+    return half_diagonal * sum(
+        c * rho ** term for c, term in zip(coeffs, POLY_TERMS)
+    )
+
+
+def calibrate(frame_bgr, center=None):
+    height, width = frame_bgr.shape[:2]
+    if center is None:
+        center = (width / 2.0, height / 2.0)
+    half = 0.5 * float(np.hypot(width, height))
+    r, dr_red, dr_blue = measure_displacements(frame_bgr, center)
+    if r.size < 3:
+        raise ValueError("Кадр не содержит точечной мишени")
+    return (
+        fit_radial_normalized(r, dr_red, half),
+        fit_radial_normalized(r, dr_blue, half),
+    )

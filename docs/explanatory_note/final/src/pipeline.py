@@ -7,6 +7,7 @@ import numpy as np
 
 from .auto import correct_auto, residual
 from .axial import correct_axial
+from .correction import correct
 from .defringe import defringe
 
 def process_frame(
@@ -14,7 +15,7 @@ def process_frame(
     enable_defringe: bool = True,
     return_stages: bool = False,
     enable_axial: bool = False,
-    axial_kernels=None,
+    calibration=None,
 ):
     started = time.perf_counter()
     if not isinstance(frame_bgr, np.ndarray):
@@ -26,16 +27,19 @@ def process_frame(
 
     source = frame_bgr.copy()
     before_geometry = residual(source)
-    geometry_image, geometry_report = correct_auto(source)
+    prealigned = source
+    if calibration:
+        center = (frame_bgr.shape[1] / 2.0, frame_bgr.shape[0] / 2.0)
+        prealigned = correct(
+            source, center, calibration["r"], calibration["b"]
+        )
+    geometry_image, geometry_report = correct_auto(prealigned)
     after_geometry = residual(geometry_image)
 
     working = geometry_image
     axial_report = None
     if enable_axial:
-        kernel_b, kernel_r = axial_kernels if axial_kernels else (None, None)
-        working, axial_report = correct_axial(
-            geometry_image, kernel_b=kernel_b, kernel_r=kernel_r
-        )
+        working, axial_report = correct_axial(geometry_image)
 
     if enable_defringe:
         final_image, fringe_report = defringe(working)

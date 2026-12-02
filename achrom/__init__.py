@@ -1,5 +1,5 @@
 from .auto import correct_auto, residual
-from .axial import correct_axial, estimate_sigma, measure_axial_kernels
+from .axial import correct_axial, estimate_sigma
 from .defringe import defringe
 from .pipeline import process_frame
 
@@ -10,5 +10,4 @@ __all__ = [
     "process_frame",
     "correct_axial",
     "estimate_sigma",
-    "measure_axial_kernels",
 ]
